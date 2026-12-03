@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   MpButton,
+  MpIcon,
   MpModal,
   MpModalBody,
   MpModalCloseButton,
@@ -8,6 +9,7 @@ import {
   MpModalFooter,
   MpModalHeader,
   MpModalOverlay,
+  MpRadio,
   MpText,
 } from '@mekari/pixel3'
 import {
@@ -19,6 +21,7 @@ import {
   TOPUP_LAST_DAY,
   moduleLabel,
   remaining,
+  topupValidUntil,
 } from '~/data/subscription'
 import { formatCount } from '~/utils/currency'
 import { formatDmyLong } from '~/utils/date'
@@ -32,14 +35,40 @@ import { formatDmyLong } from '~/utils/date'
  * reader: a Standard customer within 21 days of renewal is handed to an Account Manager
  * and is deliberately NOT offered a self-serve top-up, because that quota would expire at
  * the next reset anyway. Cumulative keeps self-serve top-up at any point in its term.
+ * In the Self-serve subscription version that same customer gets `renew` instead:
+ * self-serve renewal first, top-up second, and renewal only once the subscription lapsed.
  */
 const props = defineProps<{ isOpen: boolean, moduleId: ModuleId | null }>()
 const emit = defineEmits<{ close: [] }>()
 
-const { subscription, renewalDays, hasExpired, route } = useSubscription()
+const { subscription, renewalDays, hasExpired, selfServeRenewal, route } = useSubscription()
 
 const label = computed(() => (props.moduleId ? moduleLabel(props.moduleId) : 'upload'))
 const quota = computed(() => (props.moduleId ? subscription.value.quota[props.moduleId] : null))
+
+/**
+ * Self-serve renewal offers two ways on, as option cards with one primary action (benchmarked
+ * on Jurnal FUP "Pilih masa berlaku kuota"), rather than prose plus three footer buttons.
+ * Renewal is preselected; a lapsed subscription has no top-up option at all.
+ */
+type RenewChoice = 'renew' | 'topup'
+const choice = ref<RenewChoice>('renew')
+watch(() => props.isOpen, (open) => { if (open) choice.value = 'renew' })
+
+const endLabel = computed(() => formatDmyLong(subscription.value.endDate))
+/** Self-serve subscription version: renewal and top-up are bought in-app, not on klikpajak.id. */
+const CHECKOUT_PATH = '/v2/main/setting/quota-management/checkout'
+const checkoutModule = computed(() => props.moduleId ?? 'efaktur')
+
+function goCheckout(item: 'renew' | 'topup') {
+  emit('close')
+  navigateTo({ path: CHECKOUT_PATH, query: item === 'renew' ? { item } : { item, module: checkoutModule.value } })
+}
+
+const wantsRenewal = computed(() => choice.value === 'renew' || hasExpired.value)
+const renewCta = computed(() =>
+  wantsRenewal.value ? 'Perpanjang langganan' : `Tambah kuota ${label.value}`,
+)
 
 const title = computed(() =>
   route.value === 'upgrade' ? `Kuota ${label.value} habis` : 'Kuota upload tidak mencukupi',
@@ -122,6 +151,65 @@ const title = computed(() =>
             </MpText>
           </template>
 
+          <!-- Self-serve subscription version: same customer as contact-am, renewal first. -->
+          <template v-else-if="route === 'renew'">
+            <MpText size="label">
+              <template v-if="hasExpired">Langganan Anda sudah berakhir pada {{ endLabel }}.</template>
+              <template v-else>Langganan Anda berakhir dalam {{ renewalDays }} hari, pada {{ endLabel }}.</template>
+              Pilih cara untuk melanjutkan upload ke DJP.
+            </MpText>
+
+            <div class="quota-blocked__options" role="radiogroup" aria-label="Cara melanjutkan upload">
+              <div
+                class="quota-blocked__option"
+                :class="{ 'quota-blocked__option--selected': choice === 'renew' || hasExpired }"
+                @click="choice = 'renew'"
+              >
+                <span class="quota-blocked__option-icon"><MpIcon name="refresh" size="md" color="icon.brand" /></span>
+                <div class="quota-blocked__option-body">
+                  <MpText size="label" weight="semiBold">Perpanjang langganan</MpText>
+                  <ul class="quota-blocked__bullets">
+                    <li><MpText size="label-small" color="text.secondary">Kuota semua modul kembali penuh, direset setiap tanggal {{ QUOTA_RESET_DAY }}.</MpText></li>
+                    <li><MpText size="label-small" color="text.secondary">Langganan berlanjut setelah {{ endLabel }}.</MpText></li>
+                  </ul>
+                </div>
+                <MpRadio
+                  v-if="!hasExpired"
+                  id="quota-blocked-choice-renew"
+                  name="quota-blocked-choice"
+                  value="renew"
+                  :model-value="choice"
+                  aria-label="Perpanjang langganan"
+                  @update:model-value="choice = 'renew'"
+                />
+              </div>
+
+              <div
+                v-if="!hasExpired"
+                class="quota-blocked__option"
+                :class="{ 'quota-blocked__option--selected': choice === 'topup' }"
+                @click="choice = 'topup'"
+              >
+                <span class="quota-blocked__option-icon"><MpIcon name="add-circular" size="md" color="icon.brand" /></span>
+                <div class="quota-blocked__option-body">
+                  <MpText size="label" weight="semiBold">Tambah kuota {{ label }}</MpText>
+                  <ul class="quota-blocked__bullets">
+                    <li><MpText size="label-small" color="text.secondary">Hanya menambah kuota {{ label }}.</MpText></li>
+                    <li><MpText size="label-small" color="text.secondary">Berlaku sampai {{ formatDmyLong(topupValidUntil()) }}, sebelum kuota direset.</MpText></li>
+                  </ul>
+                </div>
+                <MpRadio
+                  id="quota-blocked-choice-topup"
+                  name="quota-blocked-choice"
+                  value="topup"
+                  :model-value="choice"
+                  :aria-label="`Tambah kuota ${label}`"
+                  @update:model-value="choice = 'topup'"
+                />
+              </div>
+            </div>
+          </template>
+
           <!-- Cumulative → top-up stays available, tied to the main end date (BR-023 / AC-006). -->
           <template v-else>
             <MpText size="label">Silakan tambah kuota untuk melanjutkan upload ke DJP.</MpText>
@@ -145,6 +233,20 @@ const title = computed(() =>
             rel="noopener"
           >
             Hubungi Account Manager
+          </MpButton>
+          <MpButton
+            v-else-if="route === 'renew'"
+            id="quota-blocked-renew"
+            @click="goCheckout(wantsRenewal ? 'renew' : 'topup')"
+          >
+            {{ renewCta }}
+          </MpButton>
+          <MpButton
+            v-else-if="selfServeRenewal && route !== 'upgrade'"
+            id="quota-blocked-checkout"
+            @click="goCheckout('topup')"
+          >
+            Tambah kuota
           </MpButton>
           <MpButton
             v-else
@@ -212,6 +314,52 @@ const title = computed(() =>
   padding: var(--mp-spacing-3);
   border: 1px solid var(--mp-colors-border-default);
   border-radius: var(--mp-radii-md);
+}
+
+.quota-blocked__options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mp-spacing-3);
+}
+
+.quota-blocked__option {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--mp-spacing-3);
+  padding: var(--mp-spacing-4);
+  border: 1px solid var(--mp-colors-border-default);
+  border-radius: var(--mp-radii-md);
+  cursor: pointer;
+}
+
+.quota-blocked__option--selected {
+  border-color: var(--mp-colors-border-selected);
+  background: var(--mp-colors-background-brand);
+}
+
+.quota-blocked__option-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: var(--mp-sizes-10);
+  height: var(--mp-sizes-10);
+  border-radius: var(--mp-radii-md);
+  background: var(--mp-colors-background-brand-selected);
+}
+
+.quota-blocked__option-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--mp-spacing-1);
+}
+
+.quota-blocked__bullets {
+  margin: 0;
+  padding-left: var(--mp-spacing-4);
+  list-style: disc;
+  color: var(--mp-colors-text-secondary);
 }
 
 .quota-blocked__actions {

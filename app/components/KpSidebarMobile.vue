@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { MpAvatar, MpDivider, MpDrawer, MpDrawerBody, MpDrawerContent, MpDrawerOverlay, MpIcon, MpText } from '@mekari/pixel3'
-import { activeLeafPath, sidebarGroups, type NavModule } from '~/data/navigation'
+import { activeLeafPath, sidebarGroups, visibleSections, type NavModule } from '~/data/navigation'
 
 // Below the desktop breakpoint the sidebar moves into a drawer opened from the
 // header burger. Source: components/Pixel/SidebarMobile — company header, every
@@ -8,6 +8,8 @@ import { activeLeafPath, sidebarGroups, type NavModule } from '~/data/navigation
 const route = useRoute()
 const { session, company, logout } = useSession()
 const { module, isMobileOpen } = useSidebar()
+// Items a later prototype version introduces are not in this version's menu.
+const { has } = usePrototypeVersion()
 
 const activePath = computed(() => activeLeafPath(route.path, module.value))
 
@@ -47,8 +49,8 @@ function close() {
                 <MpIcon :name="item.icon" size="md" :variant="isActive(item) ? 'fill' : 'outline'" />
                 {{ item.label }}
               </NuxtLink>
-              <div v-for="section in item.sections ?? []" :key="section.title" class="kp-sbm__section">
-                <div v-if="(item.sections?.length ?? 0) > 1" class="kp-sbm__title">{{ section.title }}</div>
+              <div v-for="section in visibleSections(item, has)" :key="section.title" class="kp-sbm__section">
+                <div v-if="visibleSections(item, has).length > 1" class="kp-sbm__title">{{ section.title }}</div>
                 <KpSidebarItem
                   v-for="child in section.items"
                   :key="child.id"

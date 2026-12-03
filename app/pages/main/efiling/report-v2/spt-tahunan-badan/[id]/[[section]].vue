@@ -25,6 +25,7 @@ import type { Issue } from '~/data/spt1771Engine'
 import { lampiranDef, lampiranLinks } from '~/data/spt1771LampiranDefs'
 import { labaKomersial, penghasilanNetoFiskal, penyusutanKomersial } from '~/data/spt1771Lampiran1'
 import { LAPOR_STATUS, LIST_PATH, detailPath, findSection, isLocked, masaLabel, postedAtLabel, sectionHeading, sectionNumber } from '~/data/sptTahunanBadan'
+import { ERROR_COPY, KEY_FEATURES, SINCE_VERSION as DJP_KEY_SINCE } from '~/data/djpApiKey'
 
 // Lapor SPT Tahunan Badan — Figma "SPT-Tahunan-Badan › --> SPT":
 // page title (breadcrumb, Download petunjuk pengisian, Lapor SPT), in-page section
@@ -273,6 +274,56 @@ function confirmLapor() {
   navigateTo(LIST_PATH)
 }
 
+// ── Kode billing (needs the Coretax API Key PJAP) ────────────────────────────
+// PRD PD/51418988545 P0-3: the just-in-time prompt, on the example the PRD itself uses —
+// generating a billing code for an SPT Kurang Bayar. It is the only entry point a user
+// meets by accident, so it has to explain the Coretax step rather than just refuse.
+//
+// The billing code belongs to the return that has NOT been reported yet: PPh Pasal 29 is
+// paid first, and the NTPN from that payment is what the SPT is filed with. On an already
+// reported SPT there is nothing left to bill from here.
+const { canManage: canManageKey, role: keyRole, useKeyFor, resetConnect } = useDjpApiKey()
+
+const jit = ref<{ isInvalid: boolean } | null>(null)
+const isKeyPanelOpen = ref(false)
+const keyPanelKey = ref(0)
+
+/** Kurang Bayar and still unreported — Nihil and Lebih Bayar have nothing to pay. */
+const canBill = computed(() => hasVersion(DJP_KEY_SINCE) && hasil.value.state === 'kb' && !isReadOnly.value)
+
+function issueBillingCode() {
+  toast.notify({
+    id: 'toast-spt-billing',
+    variant: 'success',
+    title: `Kode billing dibuat: 0123 4567 8901 2345 · ${formatRp(hasil.value.amount)}`,
+  })
+}
+
+function onBillingCode() {
+  const outcome = useKeyFor(KEY_FEATURES.billing)
+  if (outcome === 'ok') return issueBillingCode()
+  if (outcome === 'djp_down') {
+    toast.notify({ id: 'toast-spt-billing-djp', variant: 'error', title: ERROR_COPY.djp_unavailable.title })
+    return
+  }
+  // needs_key and revoked differ only in the copy: one was never connected, the other
+  // stopped working — both are fixed in the same two steps.
+  jit.value = { isInvalid: outcome === 'revoked' }
+}
+
+function openKeyPanel() {
+  jit.value = null
+  resetConnect()
+  keyPanelKey.value += 1
+  isKeyPanelOpen.value = true
+}
+
+/** Back to the action the prompt interrupted (P0-3). */
+function onKeyConnected() {
+  isKeyPanelOpen.value = false
+  issueBillingCode()
+}
+
 // ── Unsaved changes guard ────────────────────────────────────────────────────
 const pendingLeave = ref<string | null>(null)
 
@@ -315,6 +366,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
         <template #actions>
           <MpButton id="spt-guide" variant="secondary" left-icon="help" @click="downloadGuide">Download petunjuk pengisian</MpButton>
           <MpButton id="spt-posting" variant="secondary" :is-disabled="isReadOnly" @click="onPosting">Posting SPT</MpButton>
+          <MpButton v-if="canBill" id="spt-billing" variant="secondary" left-icon="payslip" @click="onBillingCode">
+            Buat kode billing
+          </MpButton>
           <!-- v-tooltip needs an object, so the explaining wrapper only renders while incomplete. -->
           <span
             v-if="!isComplete && !isReadOnly"
@@ -501,7 +555,26 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
         </KpBlankSlate>
       </KpStage>
     </template>
-    <component :is="ErpDevPanel" v-if="ErpDevPanel && sectionKey === 'lampiran-1' && hasVersion('27Q1')" />
+    <component :is="ErpDevPanel" v-if="ErpDevPanel && sectionKey === 'lampiran-1' && hasVersion('rekonsiliasi-fiskal')" />
+
+    <DjpJitModal
+      v-if="jit"
+      :feature="KEY_FEATURES.billing"
+      :is-invalid="jit.isInvalid"
+      :can-manage="canManageKey"
+      :role="keyRole"
+      @close="jit = null"
+      @connect="openKeyPanel"
+    />
+    <DjpConnectPanel
+      v-if="isKeyPanelOpen"
+      :key="keyPanelKey"
+      entry="just_in_time"
+      :feature="KEY_FEATURES.billing"
+      :company-name="company.name"
+      @close="isKeyPanelOpen = false"
+      @connected="onKeyConnected"
+    />
   </div>
 </template>
 

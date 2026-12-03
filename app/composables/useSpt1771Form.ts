@@ -1,6 +1,6 @@
 import { PERIODE_PEMBUKUAN, emptyInduk, type SptIndukData } from '~/data/spt1771Induk'
 import type { SectionData } from '~/data/spt1771Engine'
-import { emptyLampiran1, type Lampiran1Data } from '~/data/spt1771Lampiran1'
+import { emptyLampiran1, seededLabaRugi, type Lampiran1Data } from '~/data/spt1771Lampiran1'
 import { emptyLampiran, seedDerived } from '~/data/spt1771LampiranDefs'
 import { newRowId } from '~/data/spt1771Engine'
 import { pemegangSahamPrefill, tkuPrefill } from '~/data/session'
@@ -14,6 +14,9 @@ export interface Spt1771Form {
 }
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
+
+/** The seeded SPT whose draft arrives filled in (see `seededLabaRugi`). */
+const SEEDED_SPT_ID = 'sptb-2025-2'
 
 /** Lampiran 2A and 5A arrive prefilled from DJP; everything else starts empty. */
 function withPrefill(lampiran: Record<string, SectionData>, companyId: number, year: number): Record<string, SectionData> {
@@ -54,8 +57,11 @@ export function useSpt1771Form(sptId: string) {
           nikNpwpPenandatangan: company.value.signer.nikNpwp,
           namaPenandatangan: company.value.signer.nama,
           jabatan: company.value.signer.jabatan,
+          ...(sptId === SEEDED_SPT_ID ? { e14Amount: 300_000_000 } : {}),
         }),
-        lampiran1: emptyLampiran1(),
+        // The SPT that failed to report opens with its figures (seededLabaRugi), including
+        // the PPh 25 already paid, so it reads as the finished return it was.
+        lampiran1: sptId === SEEDED_SPT_ID ? { ...emptyLampiran1(), labaRugi: seededLabaRugi() } : emptyLampiran1(),
         lampiran: withPrefill(emptyLampiran(year), company.value.id, year),
         savedAt: null,
       },

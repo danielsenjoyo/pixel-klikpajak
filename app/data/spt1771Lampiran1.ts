@@ -288,3 +288,32 @@ export function posisiKeuanganValue(data: Lampiran1Data, code: string): number {
 export function penghasilanNetoFiskal(data: Lampiran1Data): number {
   return labaRugiValue(data, GRAND_TOTAL_CODE, 'c10')
 }
+
+/**
+ * A worked Laba Rugi for the seeded SPT that failed to report (`sptb-2025-2`). That
+ * return had been completed before Lapor — it fell over on DJP's side, not the
+ * preparer's — so the prototype opens it with figures rather than an empty grid, and the
+ * flows that only exist for a finished return (Kurang Bayar → kode billing) are reachable
+ * without filling fourteen lampiran first.
+ *
+ * A small services company's year, with the three corrections such a company actually
+ * makes: interest already taxed finally, entertainment without a nominative list, and a
+ * non-deductible donation.
+ */
+export function seededLabaRugi(): Record<string, RowValues> {
+  return {
+    4002: { c3: 12_000_000_000 },
+    5001: { c3: 6_500_000_000 },
+    5311: { c3: 2_400_000_000 },
+    5314: { c3: 300_000_000 },
+    5315: { c3: 360_000_000 },
+    5320: { c3: 250_000_000 },
+    // Entertainment without a daftar nominatif is not deductible (koreksi positif).
+    5321: { c3: 60_000_000, c7: 60_000_000 },
+    5322: { c3: 540_000_000 },
+    // Deposit interest is taxed finally, so it leaves the fiscal calculation here.
+    4511: { c3: 40_000_000, c5: 40_000_000 },
+    // A donation outside the deductible categories (UU PPh Pasal 9).
+    5409: { c3: 25_000_000, c7: 25_000_000 },
+  }
+}

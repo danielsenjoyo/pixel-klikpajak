@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { MpIcon } from '@mekari/pixel3'
-import { activeLeafPath } from '~/data/navigation'
+import { activeLeafPath, visibleSections } from '~/data/navigation'
 
 // Second-level panel for the active module. Source: Sidebar/Container/Child (+ Action).
 // Section titles are uppercase brand-coloured labels; Shift+C collapses the
@@ -8,8 +8,12 @@ import { activeLeafPath } from '~/data/navigation'
 const route = useRoute()
 const { module, isParentCollapsed, isChildCollapsed, toggleChild } = useSidebar()
 
+const { has } = usePrototypeVersion()
+
 const activePath = computed(() => activeLeafPath(route.path, module.value))
-const isSingleSection = computed(() => module.value?.sections?.length === 1)
+// Items a later prototype version introduces are not in this version's menu.
+const sections = computed(() => visibleSections(module.value, has))
+const isSingleSection = computed(() => sections.value.length === 1)
 
 function onStripClick() {
   if (isChildCollapsed.value) toggleChild()
@@ -18,14 +22,14 @@ function onStripClick() {
 
 <template>
   <section
-    v-if="module?.sections"
+    v-if="sections.length"
     class="kp-panel"
     :class="{ 'kp-panel--collapsed': isChildCollapsed, 'kp-panel--beside-rail': isParentCollapsed }"
     :aria-label="module.label"
     @click="onStripClick"
   >
     <div class="kp-panel__body" :aria-hidden="isChildCollapsed">
-      <div v-for="section in module.sections" :key="section.title" class="kp-panel__section">
+      <div v-for="section in sections" :key="section.title" class="kp-panel__section">
         <div class="kp-panel__title">
           {{ isSingleSection ? (module.panelTitle ?? section.title) : section.title }}
         </div>

@@ -170,6 +170,7 @@ function viewDetail(spt: SptTahunanBadan, close: () => void) {
   close()
   navigateTo(detailPath(spt))
 }
+
 </script>
 
 <template>

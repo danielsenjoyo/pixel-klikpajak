@@ -53,6 +53,9 @@ app/
                             SptAccountTable; lampiran engine: SptLampiranPage → SptTableBlock /
                             SptFormBlock / SptStatementsBlock / SptFieldsBlock, SptField;
                             SptImportModal (DJP template import: unduh template → unggah → review → Tambahkan/Ganti)
+  components/djp/*          API Key PJAP Coretax: DjpConnectPanel (2-step guide: Coretax checklist →
+                            paste + auto-check), DjpJitModal (just-in-time prompt, admin / non-admin),
+                            DjpEntityTable (status per entitas + guided sequence)
   components/quota/*        Langganan & kuota: QuotaBanners (migrasi / kuota / perpanjangan —
                             three independent slots), QuotaPackageCard, QuotaModuleCard,
                             QuotaHistoryTable, QuotaBlockedModal (4 exhaustion routes),
@@ -75,8 +78,13 @@ app/
                             override), SptCoaTransactionsDrawer (a year of transactions per CoA: search, month,
                             paging, select-all-filtered → fills (4)/(5)/(7)/(8) + code); "Per akun DJP" =
                             SptAccountTable `display` (full L1A)
-  data/versions.ts          prototype versions (26Q4 default, 27Q1 …); KpVersionSwitch in the header picks one
-  composables/usePrototypeVersion  current version (?v= link > localStorage > default); `has('27Q1')` gates a
+  data/djpApiKey.ts         API Key PJAP model + PRD rules as pure functions (status transitions,
+                            key format, masking, error copy, group summary, Mixpanel event names)
+  composables/useDjpApiKey  connection per company, connect/replace/remove, `useKeyFor(feature)` for a
+                            key-dependent feature, group view, dev scenario (DJP response, role)
+  data/versions.ts          prototype versions, named for what they add (Rilis berjalan default, Rekonsiliasi fiskal,
+                            API Key DJP, Self-serve subscription …), list order = train order; KpVersionSwitch picks one
+  composables/usePrototypeVersion  current version (?v= link > localStorage > default); `has('rekonsiliasi-fiskal')` gates a
                             feature; switching reloads so in-memory drafts never cross versions
   composables/useJurnalErp  connection + dev scenario; confirmed CoA→DJP mapping per company+sektor (reused yearly)
   data/spt1771ImportSpecs.ts  one spec per DJP template (1-pager SPT Badan (2) items 6–12): L1 laporan
@@ -90,6 +98,7 @@ app/
   data/navigation.ts        sidebar tree + active-module / active-leaf helpers
   data/session.ts           mock user-setting payload (company, NPWP, flags)
   pages/[...slug].vue       catch-all → KpNotPorted
+  dev/DjpApiKeyDevPanel.vue  API Key scenario (DJP response, role, status, group access), dev only
   dev/ErpDevPanel.vue       Jurnal pull scenario (ok / partial / error / not connected), dev only, same pattern
   dev/QuotaDevPanel.vue     scenario controls, dev only; OUTSIDE components/ so Nuxt does not
                             auto-import it — the page loads it behind `import.meta.dev`, so it
@@ -119,9 +128,23 @@ read-only with its `LINK_SOURCE` hint. Values from another lampiran use `FormIte
 (reads `ctx.lampiran`).
 
 New product surface ships behind a prototype version: add it to `VERSIONS` and gate it with
-`usePrototypeVersion().has('<id>')`; the default (26Q4) stays the running release.
+`usePrototypeVersion().has('<id>')`; the default (`rilis-berjalan`) stays the running release.
+Name a version for what it adds, never a quarter; each includes every version listed before it. A sidebar
+entry is gated the same way — `NavLeaf.since` in `app/data/navigation.ts`, filtered by
+`visibleSections()` — so an unreleased page is absent from the menu, and its route falls back
+to `KpNotPorted` rather than rendering a half-page.
 
-Lampiran 1 has two ways in (Jurnal only from version 27Q1). Books connected to Jurnal (`Company.jurnalConnected`) → "Tarik data dari
+API Key PJAP Coretax (version API Key DJP, `/v2/main/setting/djp-api-key`) is built from a PRD
+(Confluence PD/51418988545): DJP now requires each WP to register Klikpajak as its PJAP in
+Coretax and paste the resulting key here. The approach is just-in-time — nothing asks for the
+key until a feature needs it (`useKeyFor(feature)` behind "Buat kode billing", offered on an SPT
+that is Kurang Bayar and not yet reported — PPh 29 is paid before the return is filed), and
+a company that has one is still checked at call time, because a WP can revoke it in Coretax in
+one click. Status transitions live in `data/djpApiKey.ts`: a DJP outage never marks a key
+Invalid, and a wrong value pasted during setup leaves the company Not connected rather than
+raising a red banner about a key that never existed.
+
+Lampiran 1 has two ways in (Jurnal only from version Rekonsiliasi fiskal). Books connected to Jurnal (`Company.jurnalConnected`) → "Tarik data dari
 Jurnal" stores a per-CoA workspace in `Lampiran1Data.erp`; `rollUp()` writes it into `labaRugi` /
 `posisiKeuangan`, so Induk D.4, L11B and validation read it like a typed grid — never edit those two
 directly while `erp` exists. Mapping rules (lookup, class guard, prompts) live in `coaMapping.ts`, not in

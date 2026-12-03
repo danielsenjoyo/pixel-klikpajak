@@ -1,15 +1,16 @@
-import { DEFAULT_VERSION, VERSIONS, atLeast, isVersion } from '~/data/versions'
+import { DEFAULT_VERSION, VERSIONS, atLeast, isVersion, resolveVersion } from '~/data/versions'
 
 const STORAGE_KEY = 'kp-prototype-version'
 
 function initial(): string {
   if (import.meta.server) return DEFAULT_VERSION
-  // A shared link wins (?v=27Q1), then the viewer's last choice, then the default.
-  const fromUrl = new URLSearchParams(window.location.search).get('v')
-  if (isVersion(fromUrl)) return fromUrl
+  // A shared link wins (?v=rekonsiliasi-fiskal; old quarter ids still resolve), then the
+  // viewer's last choice, then the default.
+  const fromUrl = resolveVersion(new URLSearchParams(window.location.search).get('v'))
+  if (fromUrl) return fromUrl
   try {
-    const saved = window.localStorage.getItem(STORAGE_KEY)
-    if (isVersion(saved)) return saved
+    const saved = resolveVersion(window.localStorage.getItem(STORAGE_KEY))
+    if (saved) return saved
   }
   catch {}
   return DEFAULT_VERSION

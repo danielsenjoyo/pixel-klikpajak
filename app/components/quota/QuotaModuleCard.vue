@@ -15,8 +15,6 @@ const props = defineProps<{
   label: string
   quota: ModuleQuota
   state: QuotaState
-  /** What period the balance covers — monthly, the Cumulative term, or lifetime. */
-  periodLabel: string
 }>()
 
 const emit = defineEmits<{ addQuota: [ModuleId] }>()
@@ -45,7 +43,6 @@ const note = computed(() => {
       <MpText size="h2" weight="semiBold" class="quota-module__remaining">{{ formatCount(remaining(quota)) }}</MpText>
       <MpText size="label-small" color="text.secondary">dari {{ formatCount(quota.total) }}</MpText>
     </div>
-    <MpText size="label-small" color="text.secondary">{{ periodLabel }}</MpText>
 
     <!-- MpProgress renders role="progressbar" but no accessible name, so all three bars
          would announce as a bare percentage. Name it after its module, and say "sisa"

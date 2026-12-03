@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { type ModuleId, type QuotaState, quotaPeriodLabel } from '~/data/subscription'
+import type { ModuleId, QuotaState } from '~/data/subscription'
 import { canViewPackagePrice } from '~/data/session'
 
 // Pengaturan › Perusahaan › Manajemen kuota.
@@ -63,7 +63,6 @@ const QuotaDevPanel = import.meta.dev
               :label="m.label"
               :quota="m.quota"
               :state="m.state"
-              :period-label="quotaPeriodLabel(subscription)"
               @add-quota="openBlocked"
             />
           </div>
