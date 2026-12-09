@@ -58,5 +58,14 @@ export function useSptTahunanBadan() {
     list.value = list.value.map(s => (s.id === id ? { ...s, status: 'IN_PROGRESS' as const } : s))
   }
 
-  return { list, sorted, hasOpenSpt, create, remove, get, post, submit }
+  /**
+   * Bayar & Lapor SPT (PRD US-001 AC-08, US-003 AC-03): DJP accepted the return, so the status
+   * goes straight to submitted and the NTTE makes the BPE downloadable. A rejection never
+   * reaches here — the SPT stays as it was and the caller shows DJP's message.
+   */
+  function file(id: string, ntte: string) {
+    list.value = list.value.map(s => (s.id === id ? { ...s, status: 'SUBMITTED' as const, ntte, note: null } : s))
+  }
+
+  return { list, sorted, hasOpenSpt, create, remove, get, post, submit, file }
 }

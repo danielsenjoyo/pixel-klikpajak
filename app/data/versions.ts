@@ -16,6 +16,7 @@ export const VERSIONS: PrototypeVersion[] = [
   { id: 'rekonsiliasi-fiskal', label: 'Rekonsiliasi fiskal', description: 'Tarik data dari Jurnal, pemetaan CoA → akun DJP, koreksi per akun' },
   { id: 'api-key-djp', label: 'API Key DJP', description: 'API Key PJAP Coretax: hubungkan kunci DJP per perusahaan, prompt saat dibutuhkan, status per entitas' },
   { id: 'self-serve-subscription', label: 'Self-serve subscription', description: 'Perpanjang langganan sendiri saat kuota habis menjelang perpanjangan' },
+  { id: 'bayar-lapor-spt', label: 'Bayar & Lapor SPT', description: 'SPT Kurang Bayar: cek deposit Coretax, bayar dengan deposit atau ID Billing, lalu lapor' },
 ]
 
 /** What opens when nothing was chosen. */

@@ -78,6 +78,14 @@ app/
                             override), SptCoaTransactionsDrawer (a year of transactions per CoA: search, month,
                             paging, select-all-filtered → fills (4)/(5)/(7)/(8) + code); "Per akun DJP" =
                             SptAccountTable `display` (full L1A)
+  data/sptPayment.ts        Bayar & Lapor SPT (SPT Kurang Bayar): deposit / ID Billing / NTPN model + PRD rules as pure
+                            functions (depositCheck, ntpnCoverage, matchesBilling, isPaidFor), error copy, dev scenarios
+  composables/useSptPayment  one ID Billing per SPT, activity log, mock DJP calls (List Deposit, Inquiry Billing,
+                            Eksekusi Pembayaran), dev scenario
+  components/spt/pay/*      SptPayModal (method → deposit | billing → result; takes the SPT as plain props so SPT Masa
+                            pages can mount it), SptPayOption (radio card), SptPayNtpnPicker (multi-select deposit NTPN)
+  pages/main/ebilling/pay/mekari-pay.vue  one-screen stand-in for the Mekari Pay hand-off (blank layout)
+  dev/SptPayDevPanel.vue    Bayar & Lapor scenarios (deposit, billing, DJP response, NTPN, permission) + activity log
   data/djpApiKey.ts         API Key PJAP model + PRD rules as pure functions (status transitions,
                             key format, masking, error copy, group summary, Mixpanel event names)
   composables/useDjpApiKey  connection per company, connect/replace/remove, `useKeyFor(feature)` for a
@@ -143,6 +151,19 @@ a company that has one is still checked at call time, because a WP can revoke it
 one click. Status transitions live in `data/djpApiKey.ts`: a DJP outage never marks a key
 Invalid, and a wrong value pasted during setup leaves the company Not connected rather than
 raising a red banner about a key that never existed.
+
+Bayar & Lapor SPT (version Bayar & Lapor SPT) is built from the PRD "Pay & File SPT Kurang Bayar via
+Coretax Deposit / ID Billing": on a Kurang Bayar SPT the underpayment is covered before the return is
+filed. "Bayar & Lapor SPT" replaces "Lapor SPT" and "Buat kode billing" in the header and opens
+`SptPayModal`: A — check the Coretax deposit (every time, never cached) and, if it covers the full
+amount, pay and file in one click; B — reuse or create an ID Billing, pay it with deposit NTPNs
+(several can be combined, with a confirmation step), Mekari Pay, or outside with a typed NTPN, then
+"Lapor SPT". Rules live in `data/sptPayment.ts`: deposit and billing are never combined on one SPT, a
+failed List Deposit shows no figure (it must not read as "deposit kosong"), and a billing is reused or
+counted as paid only for the exact amount due — which is why the form locks once paid. The seeded SPT
+is incomplete, so the dev scenario "anggap SPT lengkap" (on by default) lets the flow be reached.
+Only SPT Tahunan Badan has a page; components under `components/spt/pay/` must be prefixed `SptPay`
+or Nuxt auto-imports them under a doubled name.
 
 Lampiran 1 has two ways in (Jurnal only from version Rekonsiliasi fiskal). Books connected to Jurnal (`Company.jurnalConnected`) → "Tarik data dari
 Jurnal" stores a per-CoA workspace in `Lampiran1Data.erp`; `rollUp()` writes it into `labaRugi` /

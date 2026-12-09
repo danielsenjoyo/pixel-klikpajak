@@ -305,5 +305,7 @@ export interface TrackedEvent {
 /** Features that need the key, named in the copy the user reads when one is blocked. */
 export const KEY_FEATURES = {
   billing: 'kode billing SPT',
+  /** Bayar & Lapor SPT: List Deposit, Inquiry Billing and Eksekusi Pembayaran all go through the key. */
+  payment: 'Bayar & Lapor SPT',
   signer: 'daftar penandatangan DJP',
 } as const
