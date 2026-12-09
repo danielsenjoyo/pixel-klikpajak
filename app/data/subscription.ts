@@ -7,7 +7,7 @@
  * per-module top-ups. Everything the UI branches on is derived here as a pure function
  * of the seed, so the rules can be read against the PRD without opening a component.
  */
-import { daysUntil, dmyFromToday, formatDmy, formatDmyLong, parseDmyDate } from '~/utils/date'
+import { daysUntil, dmyFromToday, formatDmy, parseDmyDate } from '~/utils/date'
 
 export type PackageId =
   | 'freemium'
@@ -59,6 +59,14 @@ export const PURCHASE_URL = 'https://www.klikpajak.id/harga'
  */
 export const SUPPORT_URL = 'https://bantuan.klikpajak.id'
 
+/**
+ * Self-serve renewal and top-up — Self-serve Subscription PRD, a separate scope from
+ * Repackaging. In that prototype version both are bought on the in-app checkout
+ * (/v2/main/setting/quota-management/checkout) instead of PURCHASE_URL. This is the
+ * prototype version that also replaces BR-022's Account Manager hand-off with renewal.
+ */
+export const SELF_SERVE_RENEWAL_SINCE = 'self-serve-subscription'
+
 export interface ModuleQuota {
   /** Monthly allotment for Standard; the whole pooled term allotment for Cumulative (VR-01). */
   total: number
@@ -91,7 +99,12 @@ export interface Subscription {
 export type QuotaState = 'healthy' | 'low' | 'exhausted'
 
 /** Where a blocked document creation sends the user. */
-export type ExhaustionRoute = 'upgrade' | 'topup' | 'contact-am' | 'topup-cumulative'
+/**
+ * `renew` exists only under the Self-serve subscription version: the same customer
+ * the Repackaging PRD sends to `contact-am`, offered self-serve renewal first and top-up
+ * second instead.
+ */
+export type ExhaustionRoute = 'upgrade' | 'topup' | 'contact-am' | 'renew' | 'topup-cumulative'
 
 // ── Rules ────────────────────────────────────────────────────────────────────
 
@@ -182,11 +195,19 @@ export function worstState(sub: Subscription): QuotaState {
  * because top-up quota bought then would expire at the next reset anyway. Cumulative
  * keeps self-serve top-up at any point in the term; that quota just inherits the main
  * subscription's end date.
+ *
+ * `selfServeRenewal` (Self-serve subscription version) swaps the Account Manager
+ * hand-off for self-serve renewal; every other branch is identical.
  */
-export function exhaustionRoute(sub: Subscription, today?: Date): ExhaustionRoute {
+export function exhaustionRoute(
+  sub: Subscription,
+  today?: Date,
+  opts: { selfServeRenewal?: boolean } = {},
+): ExhaustionRoute {
   if (isFreemium(sub) || isLegacy(sub)) return 'upgrade'
   if (isCumulative(sub)) return 'topup-cumulative'
-  return isNearingRenewal(sub, today) ? 'contact-am' : 'topup'
+  if (!isNearingRenewal(sub, today)) return 'topup'
+  return opts.selfServeRenewal ? 'renew' : 'contact-am'
 }
 
 /** BR-015: migration is lazy and login-triggered, so it only fires on or after cutover. */
@@ -350,12 +371,6 @@ export function moduleLabel(id: ModuleId): string {
   return MODULES.find(m => m.id === id)?.label ?? id
 }
 
-/**
- * What period a remaining balance covers. Only Standard (and the legacy tiers) hold a
- * month's worth: Freemium is lifetime (BR-002) and Cumulative pools the whole term
- * (BR-004), so neither may be labelled "bulan ini" — PRD §12 item 7 removes the monthly
- * framing from both.
- */
 // ── Dev-only scenario helpers ────────────────────────────────────────────────
 // Used by QuotaDevPanel to fabricate combinations the six seeded companies do not
 // cover. They live here, next to the rules they exercise, so a reviewer can see that
@@ -402,22 +417,136 @@ export function applyPackagePreset(sub: Subscription, packageId: PackageId, days
   }
 }
 
-export function quotaPeriodLabel(sub: Subscription, today?: Date): string {
-  if (isFreemium(sub)) return 'Sisa kuota seumur hidup'
-  if (isCumulative(sub)) return `Sisa kuota sampai ${formatDmyLong(sub.endDate)}`
-  return `Sisa kuota bulan ini · reset ${formatDmyLong(nextResetDate(today))}`
-}
-
 /**
  * The next time a Standard balance resets (BR-003, the 3rd of the month).
  *
- * This sits next to the figure on the card on purpose: "200 left this month" means very
- * different things on the 1st and the 28th, and leaving the rule on the package card
- * further up made the reader join the two themselves.
+ * Shown once, on the package card: "200 left this month" means very different things on
+ * the 1st and the 28th, so the date is spelled out rather than left to the reset rule.
  */
 export function nextResetDate(today: Date = new Date()): string {
   const base = today.getDate() < QUOTA_RESET_DAY
     ? new Date(today.getFullYear(), today.getMonth(), QUOTA_RESET_DAY)
     : new Date(today.getFullYear(), today.getMonth() + 1, QUOTA_RESET_DAY)
   return formatDmy(base)
+}
+
+/** Last day a Standard top-up bought today stays valid: the day before the next reset (TOPUP_LAST_DAY). */
+export function topupValidUntil(today: Date = new Date()): string {
+  const reset = parseDmyDate(nextResetDate(today))!
+  return formatDmy(new Date(reset.getFullYear(), reset.getMonth(), reset.getDate() - 1))
+}
+
+// ── Self-serve checkout (Self-serve subscription version) ────────────────────
+// Benchmarked on Jurnal FUP "Kuota tambahan" checkout: a cart of lines on the left, the
+// payment breakdown on the right. A cart is either one renewal or one or more top-ups —
+// never both, because a top-up bought alongside a renewal would expire at the next reset
+// before the new term even starts.
+
+/**
+ * TODO(pricing): placeholder prices so the checkout can be reviewed. The real price list
+ * belongs to Marketing/Billing (PRD §12 item 8); nothing here is a commitment.
+ */
+export const TOPUP_PACK: Record<ModuleId, { size: number, price: number }> = {
+  'efaktur': { size: 100, price: 150_000 },
+  'ebupot-unifikasi': { size: 100, price: 100_000 },
+  'ebupot-2126': { size: 100, price: 100_000 },
+}
+
+/** A self-serve renewal extends the subscription by one year. */
+export const RENEWAL_MONTHS = 12
+
+/**
+ * PPN on a digital service: 12% on DPP nilai lain 11/12 (PMK 131/2024), so 11% of the
+ * price in effect. Rounded to whole rupiah.
+ */
+export const PPN_RATE = 0.12
+export const PPN_DPP_RATIO = 11 / 12
+
+export function ppnOf(subtotal: number): number {
+  return Math.round(subtotal * PPN_DPP_RATIO * PPN_RATE)
+}
+
+export type CheckoutLine =
+  | { kind: 'renew' }
+  | { kind: 'topup', moduleId: ModuleId, packs: number }
+
+/** Renewal needs an end date to extend; Freemium and the legacy tiers go to "Lihat paket". */
+export function canRenew(sub: Subscription): boolean {
+  return sub.endDate !== null && !isFreemium(sub) && !isLegacy(sub)
+}
+
+/** Top-up needs a live paid subscription; after lapse only renewal makes sense. */
+export function canTopup(sub: Subscription, today?: Date): boolean {
+  return canRenew(sub) && !isExpired(sub, today)
+}
+
+/** Renewal is priced like the term it replaces: the active purchase row. */
+export function renewalPrice(sub: Subscription): number {
+  return sub.history.find(r => r.isActive && r.packageName === sub.packageName)?.amount ?? 0
+}
+
+/** The new term: the day after the current end date (or today, if lapsed), for a year. */
+export function renewalPeriod(sub: Subscription, today: Date = new Date()): { start: string, end: string } {
+  const end = parseDmyDate(sub.endDate)
+  const base = end && end.getTime() >= new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+    ? new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1)
+    : new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  const last = new Date(base.getFullYear(), base.getMonth() + RENEWAL_MONTHS, base.getDate() - 1)
+  return { start: formatDmy(base), end: formatDmy(last) }
+}
+
+/**
+ * How long a top-up bought today lasts. Cumulative: the main end date (BR-023). Standard:
+ * the day before the next reset (TOPUP_LAST_DAY) — and never past the subscription's own
+ * end date, which can fall earlier inside the renewal window.
+ */
+export function topupValidity(sub: Subscription, today: Date = new Date()): string {
+  if (isCumulative(sub)) return sub.endDate ?? topupValidUntil(today)
+  const untilReset = topupValidUntil(today)
+  const end = parseDmyDate(sub.endDate)
+  const reset = parseDmyDate(untilReset)
+  return end && reset && end.getTime() < reset.getTime() ? sub.endDate! : untilReset
+}
+
+export function lineUnitPrice(sub: Subscription, line: CheckoutLine): number {
+  return line.kind === 'renew' ? renewalPrice(sub) : TOPUP_PACK[line.moduleId].price
+}
+
+export function lineAmount(sub: Subscription, line: CheckoutLine): number {
+  return line.kind === 'renew' ? renewalPrice(sub) : TOPUP_PACK[line.moduleId].price * line.packs
+}
+
+/** What a paid cart does to the subscription. Mocked payment; the rules are the real ones. */
+export function applyCheckout(sub: Subscription, lines: CheckoutLine[], today: Date = new Date()): Subscription {
+  const next: Subscription = structuredClone(sub)
+  const stamp = formatDmy(today)
+  for (const line of lines) {
+    if (line.kind === 'renew') {
+      const period = renewalPeriod(sub, today)
+      next.endDate = period.end
+      next.history.unshift({
+        id: `renew-${stamp}`,
+        packageName: sub.packageName,
+        startDate: period.start,
+        endDate: period.end,
+        quota: Object.fromEntries(MODULES.map(m => [m.id, sub.quota[m.id].total])),
+        isActive: true,
+        amount: renewalPrice(sub),
+      })
+    }
+    else {
+      const added = TOPUP_PACK[line.moduleId].size * line.packs
+      next.quota[line.moduleId] = { ...next.quota[line.moduleId], total: next.quota[line.moduleId].total + added }
+      next.history.unshift({
+        id: `topup-${line.moduleId}-${stamp}`,
+        packageName: `Top Up Kuota ${moduleLabel(line.moduleId)}`,
+        startDate: stamp,
+        endDate: topupValidity(sub, today),
+        quota: { [line.moduleId]: added },
+        isActive: true,
+        amount: lineAmount(sub, line),
+      })
+    }
+  }
+  return next
 }

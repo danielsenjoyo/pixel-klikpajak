@@ -1,9 +1,12 @@
 import {
   MODULES,
+  SELF_SERVE_RENEWAL_SINCE,
   type ModuleId,
   type PackageId,
   type QuotaState,
   SUBSCRIPTIONS,
+  applyCheckout,
+  type CheckoutLine,
   type Subscription,
   applyPackagePreset,
   daysToRenewal,
@@ -103,8 +106,18 @@ export function useSubscription() {
   /** Past the end date — the renewal notice and the AM routing both still apply. */
   const hasExpired = computed(() => isExpired(subscription.value))
 
+  /** Self-serve subscription version: renewal replaces the Account Manager hand-off. */
+  const selfServeRenewal = computed(() => usePrototypeVersion().has(SELF_SERVE_RENEWAL_SINCE))
+
   /** Which exhaustion route the active package implies (BR-021 / BR-022 / BR-023). */
-  const route = computed(() => exhaustionRoute(subscription.value))
+  const route = computed(() => exhaustionRoute(subscription.value, undefined, { selfServeRenewal: selfServeRenewal.value }))
+
+  /** Self-serve checkout: apply a paid cart to the active company (mocked payment). */
+  function checkout(lines: CheckoutLine[]) {
+    const current = state.value.subs[companyId.value]
+    // applyCheckout clones with structuredClone, which rejects Vue's reactive proxies.
+    if (current) state.value.subs[companyId.value] = applyCheckout(toRaw(current), lines.map(l => ({ ...toRaw(l) })))
+  }
 
   function isDismissed(key: string): boolean {
     return state.value.dismissed.includes(key)
@@ -165,7 +178,9 @@ export function useSubscription() {
     renewalDays,
     showRenewalNotice,
     hasExpired,
+    selfServeRenewal,
     route,
+    checkout,
     justMigrated,
     awaitingMigration,
     isDismissed,

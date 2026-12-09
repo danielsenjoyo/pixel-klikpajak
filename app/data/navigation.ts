@@ -25,6 +25,12 @@ export interface NavLeaf {
   badge?: 'payableCount'
   /** Nested items rendered as a collapsible group (source: childs). */
   children?: NavLeaf[]
+  /**
+   * Prototype version that introduces this item (data/versions.ts). Absent means every
+   * version shows it; a gated item is hidden until the viewer switches to that version,
+   * so a release that has not shipped never appears in the running one's menu.
+   */
+  since?: string
 }
 
 export interface NavSection {
@@ -284,6 +290,7 @@ export const sidebarGroups: NavModule[][] = [
                 { id: 'setting-tax', label: 'Profil perusahaan', path: '/main/setting/account/tax' },
                 { id: 'setting-certificate', label: 'Sertifikat elektronik', path: '/main/setting/account/certificate' },
                 { id: 'setting-quota', label: 'Manajemen kuota', path: '/v2/main/setting/quota-management' },
+              { id: 'setting-djp-api-key', label: 'API Key DJP', path: '/v2/main/setting/djp-api-key', since: 'api-key-djp' },
                 { id: 'setting-nsfp-reminder', label: 'NSFP Reminder', path: '/main/setting/account/nsfp-reminder' },
                 { id: 'setting-email', label: 'Pengiriman data pajak', path: '/main/setting/account/company/email/efaktur' },
                 { id: 'setting-users', label: 'Manajemen pengguna', path: '/v2/main/setting/company-associate/user/list' },
@@ -317,6 +324,21 @@ export const sidebarGroups: NavModule[][] = [
 ]
 
 export const allModules = sidebarGroups.flat()
+
+/**
+ * The module's sections with version-gated items removed, and any section left empty
+ * dropped with them. Filtering here rather than in each component keeps one answer to
+ * "is this item in this version" for the panel and the mobile drawer alike.
+ */
+export function visibleSections(module: NavModule | undefined, has: (since: string) => boolean): NavSection[] {
+  if (!module?.sections) return []
+  const keep = (items: NavLeaf[]): NavLeaf[] => items
+    .filter(item => !item.since || has(item.since))
+    .map(item => (item.children ? { ...item, children: keep(item.children) } : item))
+  return module.sections
+    .map(section => ({ ...section, items: keep(section.items) }))
+    .filter(section => section.items.length > 0)
+}
 
 function matchesPrefix(path: string, prefix: string) {
   return path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`) || path.startsWith(`${prefix}-`)

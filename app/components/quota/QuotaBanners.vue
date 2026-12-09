@@ -26,7 +26,7 @@ import { formatDmyLong } from '~/utils/date'
 const emit = defineEmits<{ addQuota: [] }>()
 
 const { companyId } = useSession()
-const { subscription, overallState, exhaustedModules, lowModules, renewalDays, showRenewalNotice, hasExpired, justMigrated, awaitingMigration, isDismissed, dismiss } = useSubscription()
+const { subscription, overallState, exhaustedModules, lowModules, renewalDays, showRenewalNotice, hasExpired, selfServeRenewal, justMigrated, awaitingMigration, isDismissed, dismiss } = useSubscription()
 
 /** Per company, so switching company brings a dismissed banner back. */
 const key = (kind: string) => `${kind}:${companyId.value}`
@@ -150,6 +150,12 @@ const renewalTitle = computed(() => {
           Perpanjang langganan Anda sebelum {{ formatDmyLong(subscription.endDate) }} agar layanan tidak terhenti.
         </template>
       </MpBannerDescription>
+      <!-- Self-serve subscription version: the reminder carries its own renewal action. -->
+      <MpBannerLink v-if="selfServeRenewal" id="quota-banner-renewal-link">
+        <MpButton id="quota-banner-renewal-action" variant="textLink" @click="navigateTo({ path: '/v2/main/setting/quota-management/checkout', query: { item: 'renew' } })">
+          Perpanjang langganan
+        </MpButton>
+      </MpBannerLink>
       <MpBannerCloseButton id="quota-banner-renewal-close" @click="dismiss(key('renewal'))" />
     </MpBanner>
   </div>

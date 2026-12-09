@@ -25,6 +25,9 @@ import type { Issue } from '~/data/spt1771Engine'
 import { lampiranDef, lampiranLinks } from '~/data/spt1771LampiranDefs'
 import { labaKomersial, penghasilanNetoFiskal, penyusutanKomersial } from '~/data/spt1771Lampiran1'
 import { LAPOR_STATUS, LIST_PATH, detailPath, findSection, isLocked, masaLabel, postedAtLabel, sectionHeading, sectionNumber } from '~/data/sptTahunanBadan'
+import { ERROR_COPY, KEY_FEATURES, SINCE_VERSION as DJP_KEY_SINCE } from '~/data/djpApiKey'
+import { LAPOR_BLOCKED, NO_PERMISSION, SINCE_VERSION as PAY_SINCE, SPT_PAY_TYPE, formatBillingId, formatDateTime, isPaidFor, matchesBilling } from '~/data/sptPayment'
+import type { FileResult, PayTarget } from '~/composables/useSptPayment'
 
 // Lapor SPT Tahunan Badan — Figma "SPT-Tahunan-Badan › --> SPT":
 // page title (breadcrumb, Download petunjuk pengisian, Lapor SPT), in-page section
@@ -32,6 +35,10 @@ import { LAPOR_STATUS, LIST_PATH, detailPath, findSection, isLocked, masaLabel, 
 // Jurnal pull scenarios for Lampiran 1 — dev only, dropped from a production build.
 const ErpDevPanel = import.meta.dev
   ? defineAsyncComponent(() => import('~/dev/ErpDevPanel.vue'))
+  : null
+// Bayar & Lapor SPT scenarios (deposit, billing, DJP response, permission) — dev only as well.
+const SptPayDevPanel = import.meta.dev
+  ? defineAsyncComponent(() => import('~/dev/SptPayDevPanel.vue'))
   : null
 
 definePageMeta({
@@ -42,7 +49,7 @@ definePageMeta({
 
 const route = useRoute()
 const id = String(route.params.id)
-const { get, post, submit } = useSptTahunanBadan()
+const { get, post, submit, file } = useSptTahunanBadan()
 // BUT status is a property of the entity, not the return — it opens Lampiran 12A/12B.
 const { company } = useSession()
 const { has: hasVersion } = usePrototypeVersion()
@@ -61,7 +68,12 @@ useHead({ title: () => (spt.value ? `Lapor SPT Tahunan Badan ${masaLabel(spt.val
 // ── Form state ───────────────────────────────────────────────────────────────
 const { draft, isDirty, save, discard, refreshPrefill } = useSpt1771Form(id)
 const isPembetulan = computed(() => (spt.value?.revision ?? 0) > 0)
-const isReadOnly = computed(() => !!spt.value && isLocked(spt.value))
+/** With DJP or accepted — nothing more can be done to the return. */
+const isReported = computed(() => !!spt.value && isLocked(spt.value))
+// Once the underpayment is paid the form locks too: the NTPN pays this exact amount, and an
+// edit that moved angka 17c / 18b would leave the SPT filed against the wrong payment.
+// (`isPaid` is declared with the payment flow below; computeds resolve lazily.)
+const isReadOnly = computed(() => isReported.value || isPaid.value)
 
 // Angka 18a is DJP's, read off Modul TAM, so it reaches the calculation from the SPT
 // record rather than from the draft the preparer edits.
@@ -108,7 +120,12 @@ const issues = computed(() => validateSpt({
 }))
 const errors = computed(() => blockingIssues(issues.value))
 const states = computed(() => applyIssues(dataStates.value, issues.value))
-const isComplete = computed(() => errors.value.length === 0)
+// Prototype seam: the seeded Kurang Bayar SPT still has open lampiran, and filling them all
+// before every demo of Bayar & Lapor SPT is not workable. In that version the dev scenario
+// "anggap SPT lengkap" (on by default) lets the flow be reached; switch it off in the dev
+// panel to see the real gate. Production keeps `errors.length === 0`.
+const assumeComplete = computed(() => hasVersion(PAY_SINCE) && pay.scenario.value.assumeComplete)
+const isComplete = computed(() => errors.value.length === 0 || assumeComplete.value)
 
 // Brief §5: the result of angka 17c is the headline of the whole return. It stays an
 // estimate until nothing is missing, and rides along in the section menu (§4.2).
@@ -262,8 +279,34 @@ const todayLabel = computed(() => {
 })
 watch(isConfirmOpen, open => { if (open) isDeclared.value = false })
 
-function confirmLapor() {
-  if (errors.value.length || !isDeclared.value) { isConfirmOpen.value = false; return }
+watch(isConfirmOpen, open => { if (open) laporError.value = null })
+
+/** DJP's refusal of a paid SPT (PRD US-003 AC-04) — shown in the confirmation, status untouched. */
+const laporError = ref<Extract<FileResult, { ok: false }> | null>(null)
+const isSubmitting = ref(false)
+
+/** DJP accepted: stamp DateOfSubmit (why the form has no date field), store, back to the list. */
+function finishFiled(ntte: string) {
+  draft.value.induk.tanggal = todayLabel.value
+  save()
+  file(id, ntte)
+  isConfirmOpen.value = false
+  toast.notify({ id: 'toast-spt-submitted', variant: 'success', title: 'SPT Tahunan Badan berhasil dilaporkan' })
+  navigateTo(LIST_PATH)
+}
+
+async function confirmLapor() {
+  if (!isComplete.value || !isDeclared.value) { isConfirmOpen.value = false; return }
+  // Kurang Bayar, already paid by ID Billing: file against the NTPN and wait for DJP's answer.
+  if (isPaid.value) {
+    isSubmitting.value = true
+    laporError.value = null
+    const result = await pay.fileAfterPayment(payTarget.value)
+    isSubmitting.value = false
+    if (result.ok) finishFiled(result.ntte)
+    else laporError.value = result
+    return
+  }
   // DateOfSubmit is stamped at filing, which is why the form has no date field.
   draft.value.induk.tanggal = todayLabel.value
   save()
@@ -272,6 +315,149 @@ function confirmLapor() {
   toast.notify({ id: 'toast-spt-submitted', variant: 'success', title: 'SPT Tahunan Badan berhasil dilaporkan' })
   navigateTo(LIST_PATH)
 }
+
+// ── Kode billing (needs the Coretax API Key PJAP) ────────────────────────────
+// PRD PD/51418988545 P0-3: the just-in-time prompt, on the example the PRD itself uses —
+// generating a billing code for an SPT Kurang Bayar. It is the only entry point a user
+// meets by accident, so it has to explain the Coretax step rather than just refuse.
+//
+// The billing code belongs to the return that has NOT been reported yet: PPh Pasal 29 is
+// paid first, and the NTPN from that payment is what the SPT is filed with. On an already
+// reported SPT there is nothing left to bill from here.
+const { canManage: canManageKey, role: keyRole, useKeyFor, resetConnect } = useDjpApiKey()
+
+const jit = ref<{ isInvalid: boolean, feature: string } | null>(null)
+/** What the just-in-time prompt interrupted, so connecting the key resumes the right action. */
+const keyFeature = ref<string>(KEY_FEATURES.billing)
+const isKeyPanelOpen = ref(false)
+const keyPanelKey = ref(0)
+
+/** Kurang Bayar and still unreported — Nihil and Lebih Bayar have nothing to pay. */
+const canBill = computed(() => hasVersion(DJP_KEY_SINCE) && hasil.value.state === 'kb' && !isReadOnly.value && !payFlow.value)
+
+function issueBillingCode() {
+  toast.notify({
+    id: 'toast-spt-billing',
+    variant: 'success',
+    title: `Kode billing dibuat: 0123 4567 8901 2345 · ${formatRp(hasil.value.amount)}`,
+  })
+}
+
+function onBillingCode() {
+  const outcome = useKeyFor(KEY_FEATURES.billing)
+  if (outcome === 'ok') return issueBillingCode()
+  if (outcome === 'djp_down') {
+    toast.notify({ id: 'toast-spt-billing-djp', variant: 'error', title: ERROR_COPY.djp_unavailable.title })
+    return
+  }
+  // needs_key and revoked differ only in the copy: one was never connected, the other
+  // stopped working — both are fixed in the same two steps.
+  keyFeature.value = KEY_FEATURES.billing
+  jit.value = { isInvalid: outcome === 'revoked', feature: KEY_FEATURES.billing }
+}
+
+function openKeyPanel() {
+  jit.value = null
+  resetConnect()
+  keyPanelKey.value += 1
+  isKeyPanelOpen.value = true
+}
+
+/** Back to the action the prompt interrupted (P0-3). */
+function onKeyConnected() {
+  isKeyPanelOpen.value = false
+  if (keyFeature.value === KEY_FEATURES.payment) openPay()
+  else issueBillingCode()
+}
+
+// ── Bayar & Lapor SPT (version "Bayar & Lapor SPT") ──────────────────────────
+// PRD "Pay & File SPT Kurang Bayar via Coretax Deposit / ID Billing": on a Kurang Bayar SPT
+// the underpayment is covered before the return is filed — by the Coretax deposit at filing,
+// or by a paid ID Billing. Rules: `data/sptPayment.ts`. Nihil / Lebih Bayar keep "Lapor SPT".
+const pay = useSptPayment()
+
+const payTarget = computed<PayTarget>(() => ({
+  sptId: id,
+  sptType: 'TAHUNAN_BADAN',
+  taxType: SPT_PAY_TYPE.TAHUNAN_BADAN.taxType,
+  masa: spt.value ? masaLabel(spt.value) : '',
+  amount: hasil.value.amount,
+}))
+const payBilling = computed(() => pay.billingOf(id))
+
+/** US-001 AC-01 / AC-02: only for Kurang Bayar, and only while the SPT is still unreported. */
+const payFlow = computed(() => hasVersion(PAY_SINCE) && hasil.value.state === 'kb' && !isReported.value)
+/** US-003 AC-01: a billing for exactly this amount is paid and its NTPN is on record. */
+const isPaid = computed(() => payFlow.value && isPaidFor(payBilling.value, hasil.value.amount))
+/** An ID Billing is out and waiting — the header offers to continue instead of starting over. */
+const hasOpenBilling = computed(() => payFlow.value && !isPaid.value
+  && payBilling.value?.status === 'unpaid' && matchesBilling(payBilling.value, payTarget.value))
+
+const canSubmitSpt = computed(() => pay.scenario.value.canSubmit)
+/** Why "Bayar & Lapor SPT" cannot be used right now; null when it can. */
+const payBlockReason = computed(() => {
+  if (!canSubmitSpt.value) return NO_PERMISSION
+  if (!isComplete.value) return 'Lengkapi data wajib SPT sebelum membayar dan melapor'
+  return null
+})
+
+const isPayOpen = ref(false)
+const payKey = ref(0)
+
+function openPay() {
+  payKey.value += 1
+  isPayOpen.value = true
+}
+
+function onPay() {
+  // The amount being paid is the saved one — and leaving for Mekari Pay must not trip the
+  // unsaved-changes guard.
+  save()
+  const outcome = useKeyFor(KEY_FEATURES.payment)
+  if (outcome === 'ok') return openPay()
+  if (outcome === 'djp_down') {
+    toast.notify({ id: 'toast-spt-pay-djp', variant: 'error', title: ERROR_COPY.djp_unavailable.title })
+    return
+  }
+  keyFeature.value = KEY_FEATURES.payment
+  jit.value = { isInvalid: outcome === 'revoked', feature: KEY_FEATURES.payment }
+}
+
+/** Option A: paid from deposit and accepted by DJP in the same click. */
+function onFiledWithDeposit(ntte: string) {
+  isPayOpen.value = false
+  finishFiled(ntte)
+}
+
+/** Option B: the billing is paid — hand over to the Lapor SPT confirmation. */
+function onLaporAfterPay() {
+  isPayOpen.value = false
+  isConfirmOpen.value = true
+}
+
+function goMekariPay() {
+  isPayOpen.value = false
+  navigateTo({
+    path: '/main/ebilling/pay/mekari-pay',
+    query: { spt: id, type: payTarget.value.sptType, return: detailPath({ id }, sectionKey.value) },
+  })
+}
+
+// Back from Mekari Pay (US-002 AC-08). The page itself carries the outcome — paid banner and an
+// open "Lapor SPT", or "Lanjutkan pembayaran" if the user came back without paying — so the
+// pop-up is not reopened mid-navigation; a toast confirms the payment landed.
+onMounted(() => {
+  if (!route.query.pay) return
+  if (route.query.pay === 'done' && isPaid.value) {
+    toast.notify({
+      id: 'toast-spt-paid',
+      variant: 'success',
+      title: 'Pembayaran berhasil',
+      description: `NTPN ${payBilling.value?.ntpn} diterima. Lanjutkan dengan Lapor SPT.`,
+    })
+  }
+  navigateTo({ path: route.path, query: { ...route.query, pay: undefined }, replace: true })
+})
 
 // ── Unsaved changes guard ────────────────────────────────────────────────────
 const pendingLeave = ref<string | null>(null)
@@ -315,15 +501,44 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
         <template #actions>
           <MpButton id="spt-guide" variant="secondary" left-icon="help" @click="downloadGuide">Download petunjuk pengisian</MpButton>
           <MpButton id="spt-posting" variant="secondary" :is-disabled="isReadOnly" @click="onPosting">Posting SPT</MpButton>
+          <MpButton v-if="canBill" id="spt-billing" variant="secondary" left-icon="payslip" @click="onBillingCode">
+            Buat kode billing
+          </MpButton>
+          <!-- Kurang Bayar, not yet paid: pay first (PRD US-001 AC-01). Lapor SPT stays visible but
+               locked once an ID Billing is out, with the reason (US-003 AC-02). -->
+          <template v-if="payFlow && !isPaid">
+            <span
+              v-if="hasOpenBilling"
+              v-tooltip="{ label: LAPOR_BLOCKED, placement: 'bottom' }"
+              class="spt-lapor__lapor-wrap"
+            >
+              <MpButton id="spt-lapor" variant="secondary" is-disabled>Lapor SPT</MpButton>
+            </span>
+            <span
+              v-if="payBlockReason"
+              v-tooltip="{ label: payBlockReason, placement: 'bottom' }"
+              class="spt-lapor__lapor-wrap"
+            >
+              <MpButton id="spt-pay-open" is-disabled>{{ hasOpenBilling ? 'Lanjutkan pembayaran' : 'Bayar & Lapor SPT' }}</MpButton>
+            </span>
+            <MpButton v-else id="spt-pay-open" @click="onPay">{{ hasOpenBilling ? 'Lanjutkan pembayaran' : 'Bayar & Lapor SPT' }}</MpButton>
+          </template>
           <!-- v-tooltip needs an object, so the explaining wrapper only renders while incomplete. -->
           <span
-            v-if="!isComplete && !isReadOnly"
+            v-else-if="!isComplete && !isReadOnly"
             v-tooltip="{ label: 'Lengkapi data wajib SPT sebelum melapor', placement: 'bottom' }"
             class="spt-lapor__lapor-wrap"
           >
             <MpButton id="spt-lapor" is-disabled>Lapor SPT</MpButton>
           </span>
-          <MpButton v-else id="spt-lapor" :is-disabled="isReadOnly" @click="isConfirmOpen = true">Lapor SPT</MpButton>
+          <span
+            v-else-if="isPaid && !canSubmitSpt"
+            v-tooltip="{ label: NO_PERMISSION, placement: 'bottom' }"
+            class="spt-lapor__lapor-wrap"
+          >
+            <MpButton id="spt-lapor" is-disabled>Lapor SPT</MpButton>
+          </span>
+          <MpButton v-else id="spt-lapor" :is-disabled="isReported" @click="isConfirmOpen = true">Lapor SPT</MpButton>
         </template>
       </KpPageHeader>
 
@@ -341,7 +556,35 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
           />
 
           <div class="spt-lapor__content">
-            <p v-if="isReadOnly" class="spt-lapor__locked" role="status">
+            <!-- MpBanner caches its slot on mount — the payment state is also the key. -->
+            <MpBanner
+              v-if="isPaid && payBilling"
+              id="spt-paid-banner"
+              :key="`paid-${payBilling.ntpn}`"
+              variant="success"
+              is-inline
+              class="spt-lapor__reminder"
+            >
+              <MpBannerDescription>
+                Kurang bayar sudah lunas — ID Billing {{ formatBillingId(payBilling.id) }}, NTPN {{ payBilling.ntpn }}.
+                SPT dikunci agar jumlahnya tetap sama dengan pembayaran. Lanjutkan dengan Lapor SPT.
+              </MpBannerDescription>
+            </MpBanner>
+            <MpBanner
+              v-else-if="hasOpenBilling && payBilling"
+              id="spt-billing-banner"
+              :key="`open-${payBilling.id}`"
+              variant="info"
+              is-inline
+              class="spt-lapor__reminder"
+            >
+              <MpBannerDescription>
+                ID Billing {{ formatBillingId(payBilling.id) }} sebesar {{ formatRp(payBilling.amount) }} menunggu pembayaran
+                hingga {{ formatDateTime(payBilling.expiresAt) }}. Lapor SPT terbuka setelah pembayaran diterima.
+              </MpBannerDescription>
+            </MpBanner>
+
+            <p v-if="isReported" class="spt-lapor__locked" role="status">
               SPT ini sudah dilaporkan ke DJP ({{ spt.status === 'SUBMITTED' ? 'berhasil' : 'sedang diproses' }}), sehingga tidak dapat diubah.
             </p>
 
@@ -441,9 +684,17 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
                 <dd><MpText size="label">{{ draft.induk.namaPenandatangan }} — {{ draft.induk.jabatan }}</MpText></dd>
                 <dt><MpText size="label-small" color="text.secondary">Tanggal pelaporan</MpText></dt>
                 <dd><MpText size="label">{{ todayLabel }}</MpText></dd>
+                <template v-if="isPaid && payBilling">
+                  <dt><MpText size="label-small" color="text.secondary">NTPN pembayaran</MpText></dt>
+                  <dd><MpText id="spt-lapor-ntpn" size="label">{{ payBilling.ntpn }}</MpText></dd>
+                </template>
               </dl>
 
-              <MpBanner v-if="hasil.state === 'kb'" id="spt-lapor-kb" variant="warning" is-inline>
+              <MpBanner v-if="laporError" id="spt-lapor-error" :key="`lapor-${laporError.code}`" variant="danger" is-inline>
+                <MpBannerDescription>{{ laporError.title }}: {{ laporError.description }} SPT belum dilaporkan; pembayaran Anda tetap tercatat.</MpBannerDescription>
+              </MpBanner>
+
+              <MpBanner v-if="hasil.state === 'kb' && !isPaid" id="spt-lapor-kb" variant="warning" is-inline>
                 <MpBannerDescription>Pastikan deposit pajak di Coretax mencukupi sebelum mengirim.</MpBannerDescription>
               </MpBanner>
 
@@ -461,7 +712,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
           <MpModalFooter>
             <div class="spt-lapor__modal-actions">
               <MpButton id="spt-lapor-cancel" variant="ghost" @click="isConfirmOpen = false">Batalkan</MpButton>
-              <MpButton id="spt-lapor-confirm" :is-disabled="!isDeclared" @click="confirmLapor">Kirim SPT</MpButton>
+              <MpButton id="spt-lapor-confirm" :is-disabled="!isDeclared || isSubmitting" :is-loading="isSubmitting" @click="confirmLapor">Kirim SPT</MpButton>
             </div>
           </MpModalFooter>
         </MpModalContent>
@@ -501,7 +752,41 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload)
         </KpBlankSlate>
       </KpStage>
     </template>
-    <component :is="ErpDevPanel" v-if="ErpDevPanel && sectionKey === 'lampiran-1' && hasVersion('27Q1')" />
+    <component :is="ErpDevPanel" v-if="ErpDevPanel && sectionKey === 'lampiran-1' && hasVersion('rekonsiliasi-fiskal')" />
+
+    <component :is="SptPayDevPanel" v-if="SptPayDevPanel && spt && sectionKey !== 'lampiran-1' && hasVersion(PAY_SINCE) && hasil.state === 'kb'" />
+
+    <SptPayModal
+      v-if="isPayOpen && spt"
+      :key="payKey"
+      :target="payTarget"
+      :spt-label="`SPT Tahunan Badan ${masaLabel(spt)}`"
+      :npwp="company.npwp"
+      :company-name="company.name"
+      @close="isPayOpen = false"
+      @filed="onFiledWithDeposit"
+      @lapor="onLaporAfterPay"
+      @mekari-pay="goMekariPay"
+    />
+
+    <DjpJitModal
+      v-if="jit"
+      :feature="jit.feature"
+      :is-invalid="jit.isInvalid"
+      :can-manage="canManageKey"
+      :role="keyRole"
+      @close="jit = null"
+      @connect="openKeyPanel"
+    />
+    <DjpConnectPanel
+      v-if="isKeyPanelOpen"
+      :key="keyPanelKey"
+      entry="just_in_time"
+      :feature="keyFeature"
+      :company-name="company.name"
+      @close="isKeyPanelOpen = false"
+      @connected="onKeyConnected"
+    />
   </div>
 </template>
 

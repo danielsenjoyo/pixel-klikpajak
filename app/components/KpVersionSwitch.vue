@@ -16,7 +16,7 @@ const current = computed(() => versions.find(v => v.id === version.value)!)
       aria-label="Versi prototipe"
       @update:model-value="setVersion(String($event))"
     >
-      <option v-for="v in versions" :key="v.id" :value="v.id">Versi {{ v.label }}</option>
+      <option v-for="v in versions" :key="v.id" :value="v.id">{{ v.label }}</option>
     </MpSelect>
   </span>
 </template>
@@ -24,6 +24,6 @@ const current = computed(() => versions.find(v => v.id === version.value)!)
 <style scoped>
 .kp-version {
   display: inline-flex;
-  width: 136px;
+  width: 216px;
 }
 </style>

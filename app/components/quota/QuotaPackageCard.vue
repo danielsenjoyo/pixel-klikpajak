@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { MpBadge, MpButton, MpText } from '@mekari/pixel3'
-import { QUOTA_RESET_DAY, isCumulative, isFreemium, isLegacy } from '~/data/subscription'
+import { QUOTA_RESET_DAY, isCumulative, isFreemium, isLegacy, nextResetDate } from '~/data/subscription'
 import { formatDmyLong } from '~/utils/date'
 
 /**
@@ -9,6 +9,10 @@ import { formatDmyLong } from '~/utils/date'
  * The quota-behaviour line is the disclosure BR-011 requires — a Standard customer must be
  * told the quota is monthly and resets on the 3rd, and the two non-resetting packages must
  * not carry that sentence (PRD §12 item 7 explicitly removes it for Cumulative and Freemium).
+ *
+ * This card is the one place the balance's period is stated — end date, next reset, or
+ * lifetime. The module cards below used to repeat it per module, which put the same date
+ * on screen three times; the period is a property of the package, not of a module.
  */
 const emit = defineEmits<{ addQuota: [] }>()
 
@@ -28,7 +32,7 @@ const behaviour = computed(() => {
   const sub = subscription.value
   if (isFreemium(sub)) return 'Kuota berlaku seumur hidup dan tidak pernah direset.'
   if (isCumulative(sub)) return 'Kuota tidak direset dan berlaku sampai masa langganan berakhir.'
-  return `Kuota direset setiap tanggal ${QUOTA_RESET_DAY} tiap bulan.`
+  return `Kuota direset setiap tanggal ${QUOTA_RESET_DAY} tiap bulan, berikutnya pada ${formatDmyLong(nextResetDate())}.`
 })
 
 const validity = computed(() =>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { MpBadge, MpBanner, MpBannerDescription, MpText } from '@mekari/pixel3'
 import type { HasilSpt } from '~/data/spt1771Induk'
+import { SINCE_VERSION as PAY_SINCE } from '~/data/sptPayment'
 import { formatRp } from '~/utils/currency'
 
 // Hasil SPT — the three-state result of the line the return is settled on (brief §5):
@@ -15,6 +16,11 @@ const BADGE: Record<HasilSpt['state'], 'warning' | 'completed' | 'information'> 
   lb: 'information',
 }
 const badgeType = computed(() => BADGE[props.hasil.state])
+
+// With Bayar & Lapor SPT the deposit is checked for the user, so the "make sure it is enough"
+// reminder is replaced by where to pay.
+const { has } = usePrototypeVersion()
+const hasPayFlow = computed(() => has(PAY_SINCE))
 </script>
 
 <template>
@@ -31,7 +37,10 @@ const badgeType = computed(() => BADGE[props.hasil.state])
       {{ formatRp(hasil.amount) }}
     </MpText>
 
-    <MpBanner v-if="hasil.state === 'kb'" id="induk-hasil-kb" variant="warning" is-inline>
+    <MpText v-if="hasil.state === 'kb' && hasPayFlow" id="induk-hasil-pay" as="p" size="body" color="text.secondary" class="spt-hasil__note">
+      Lunasi kurang bayar lewat Bayar &amp; Lapor SPT di kanan atas, dengan deposit pajak di Coretax atau ID Billing.
+    </MpText>
+    <MpBanner v-else-if="hasil.state === 'kb'" id="induk-hasil-kb" variant="warning" is-inline>
       <MpBannerDescription>Pastikan deposit pajak di Coretax mencukupi untuk lanjut ke pelaporan.</MpBannerDescription>
     </MpBanner>
     <MpText v-else-if="hasil.state === 'lb'" as="p" size="body" color="text.secondary" class="spt-hasil__note">

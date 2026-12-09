@@ -95,9 +95,9 @@ function applyImport(payload: L1Payload, mode: 'append' | 'replace') {
 
 // ── Jurnal (ERP) ─────────────────────────────────────────────────────────────
 const erp = useJurnalErp()
-/** Rekonsiliasi fiskal from Jurnal ships in 27Q1; 26Q4 is the manual grid + DJP import only. */
+/** Rekonsiliasi fiskal from Jurnal ships in that version; Rilis berjalan is the manual grid + DJP import only. */
 const { has } = usePrototypeVersion()
-const hasJurnal = computed(() => has('27Q1'))
+const hasJurnal = computed(() => has('rekonsiliasi-fiskal'))
 const isConnected = computed(() => hasJurnal.value && erp.isConnected(props.company))
 const isPulling = ref(false)
 const pullError = ref<string | null>(null)
